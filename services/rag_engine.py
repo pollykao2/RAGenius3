@@ -110,8 +110,6 @@ def run_rag_and_gpt(stock_id: str, stock_name: str, stock_news: list, market_new
     try:
         key = os.getenv("OPENAI_API_KEY")
 
-        print("===== DEBUG =====")
-        print(repr(key))
         print("=================")
 
         client = OpenAI(api_key=key)
