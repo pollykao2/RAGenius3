@@ -1,12 +1,8 @@
 # services/rag_engine.py
 import os
-import string
-from nltk.tokenize import TreebankWordTokenizer
-from rank_bm25 import BM25Okapi
 from openai import OpenAI
 from services.models import embed_model, pinecone_index, sentiment_pipe
-
-tokenizer = TreebankWordTokenizer()
+from services.retrieval import hybrid_rank
 
 # 把這段加在 services/rag_engine.py 的最上方（函式庫匯入的下方）
 
@@ -33,21 +29,15 @@ def get_search_queries(ticker_id: str, stock_name: str) -> list:
 # services/rag_engine.py
 
 def run_rag_and_gpt(stock_id: str, stock_name: str, stock_news: list, market_news: list, metrics: dict, idx_twii: dict, idx_spx: dict, idx_ixic: dict):
-    # 建立 BM25 語料庫
     filtered = stock_news[:10]
-    corpus = []
-    for e in filtered:
-        txt = e['title'] + ' ' + e['content'][:1000]
-        toks = [t for t in tokenizer.tokenize(txt.lower()) if t not in string.punctuation]
-        corpus.append(toks)
-
+    documents = {}  # 向量 id -> 新聞全文，供 BM25 與向量檢索共用
+    metadatas = {}
     matches = []
     avg_sent = "中性"
     
     # 執行 RAG 與 向量庫儲存
-    if corpus and not all(len(d) == 0 for d in corpus):
+    if filtered:
         try:
-            bm25 = BM25Okapi(corpus)
             for i, e in enumerate(filtered):
                 text = e['title'] + ' ' + e['content'][:1000]
                 vec = embed_model.encode(text).tolist()
@@ -56,18 +46,26 @@ def run_rag_and_gpt(stock_id: str, stock_name: str, stock_news: list, market_new
                 if e.get('published'):
                     metadata['published'] = e['published'].isoformat()
 
+                doc_id = f'{stock_id}-news-{i}'
+                documents[doc_id] = text
+                metadatas[doc_id] = metadata
+
                 # 儲存至獨立的 namespace
                 pinecone_index.upsert(
-                    vectors=[{'id': f'{stock_id}-news-{i}', 'values': vec, 'metadata': metadata}],
+                    vectors=[{'id': doc_id, 'values': vec, 'metadata': metadata}],
                     namespace=stock_id
                 )
 
             query = f"{stock_name} 產能利用率與市場接單動態對台股影響"
             qvec = embed_model.encode(query).tolist()
             
-            # 查詢該股票專屬的 namespace
-            res = pinecone_index.query(vector=qvec, top_k=3, include_metadata=True, namespace=stock_id)
-            matches = res.get('matches', [])
+            # 向量檢索：查詢該股票專屬的 namespace
+            res = pinecone_index.query(vector=qvec, top_k=10, namespace=stock_id)
+            vector_ids = [m['id'] for m in res.get('matches', [])]
+
+            # 混合檢索：以 RRF 融合 BM25 與向量排名，取前 3 筆
+            top_ids = hybrid_rank(query, documents, vector_ids, top_k=3)
+            matches = [{'id': doc_id, 'metadata': metadatas[doc_id]} for doc_id in top_ids]
             pos = sum(1 for m in matches if m['metadata']['sentiment'] == 'POSITIVE')
             neg = sum(1 for m in matches if m['metadata']['sentiment'] == 'NEGATIVE')
             avg_sent = '正向' if pos > neg else '負向' if neg > pos else '中性'
