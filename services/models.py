@@ -13,6 +13,8 @@ sentiment_pipe = pipeline(
     model=MODEL_NAME,
     tokenizer=MODEL_NAME
 )
+# 模型原始標籤為 "negative (stars 1, 2 and 3)" / "positive (stars 4 and 5)"，統一成前後端使用的格式
+sentiment_pipe.model.config.id2label = {0: "NEGATIVE", 1: "POSITIVE"}
 
 # 2. 向量嵌入模型
 embed_model = SentenceTransformer(EMBED_MODEL_NAME, device='cuda')
