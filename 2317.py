@@ -10,9 +10,6 @@ from openai import OpenAI
 import yfinance as yf
 from sentence_transformers import SentenceTransformer
 from pinecone import Pinecone
-from rank_bm25 import BM25Okapi
-import string
-from nltk.tokenize import TreebankWordTokenizer
 import ta
 from datetime import datetime, timedelta
 import numpy as np
@@ -39,6 +36,8 @@ sentiment_pipe = pipeline(
     model=MODEL_NAME,
     tokenizer=MODEL_NAME
 )
+# 模型原始標籤為 "negative (stars 1, 2 and 3)" / "positive (stars 4 and 5)"，統一成前後端使用的格式
+sentiment_pipe.model.config.id2label = {0: "NEGATIVE", 1: "POSITIVE"}
 
 
 def extract_news_content(url: str) -> Tuple[str, Optional[datetime]]:
@@ -360,8 +359,6 @@ def get_stock_metrics(stock_symbol: str, newsapi_key: str) -> dict:
 
 @app.route("/api/stock")
 def stock_data():
-    tokenizer = TreebankWordTokenizer()
-
     pc = Pinecone(api_key=os.getenv("PINECONE_API_KEY"))
     index = pc.Index("news-index")
     model = SentenceTransformer('all-MiniLM-L6-v2', device='cuda')
@@ -372,18 +369,11 @@ def stock_data():
     # === 大盤（台股/美股） ===
     market_news = gather_news(["台股 大盤", "加權指數", "台灣股市", "美股", "NASDAQ", "S&P 500"], num_results=15)
     print("✅ 市場新聞筆數：", len(market_news))
-    # === 上傳 BM25 + 向量（針對個股新聞）===
+    # === 上傳向量（針對個股新聞）===
     filtered = foxconn_news[:10]
-    corpus = []
-    for e in filtered:
-        txt = e['title'] + ' ' + e['content'][:1000]
-        toks = [t for t in tokenizer.tokenize(txt.lower()) if t not in string.punctuation]
-        corpus.append(toks)
-
     matches = []
     avg_sent = "中性"
-    if corpus and not all(len(d)==0 for d in corpus):
-        bm25 = BM25Okapi(corpus)
+    if filtered:
         for i,e in enumerate(filtered):
             text = e['title'] + ' ' + e['content'][:1000]
             vec  = model.encode(text).tolist()
